@@ -1,0 +1,794 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>Lobster STG — Neural Circuit Simulation</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&display=swap" rel="stylesheet"/>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%;overflow:hidden;background:#000;font-family:'JetBrains Mono',monospace}
+body{display:flex}
+#ow{flex:1;position:relative;overflow:hidden}
+canvas#ocean{display:block;position:absolute;inset:0}
+#np{width:290px;background:rgba(0,2,8,.97);border-left:1px solid rgba(0,170,110,.12);display:flex;flex-direction:column;flex-shrink:0;position:relative;z-index:2}
+.pt{padding:8px 11px 6px;font-size:.54rem;letter-spacing:.14em;color:rgba(0,210,140,.55);border-bottom:1px solid rgba(0,160,100,.1);display:flex;justify-content:space-between;align-items:center}
+.badge{background:rgba(0,200,130,.08);border:1px solid rgba(0,200,130,.22);color:rgba(0,200,130,.7);padding:2px 7px;border-radius:3px;font-size:.46rem;letter-spacing:.08em}
+#cw{flex:1;position:relative;min-height:0}
+#circ{display:block}
+#sw{height:148px;border-top:1px solid rgba(0,160,100,.1);flex-shrink:0}
+#sh{display:flex;justify-content:space-between;padding:4px 10px 2px}
+#sh span{font-size:.5rem;letter-spacing:.1em;color:rgba(0,190,130,.38)}
+#scope{display:block}
+#leg{padding:6px 10px 8px;font-size:.52rem;line-height:1.92;color:rgba(170,185,195,.35);border-top:1px solid rgba(0,160,100,.07)}
+.li{display:flex;align-items:center;gap:7px}
+.ld{width:7px;height:7px;border-radius:50%;flex-shrink:0}
+.lsep{font-size:.46rem;color:rgba(170,185,195,.2);margin-top:-1px;margin-bottom:2px}
+#hud{position:absolute;top:12px;left:13px;font-size:.6rem;line-height:2.05;color:rgba(255,255,255,.45);pointer-events:none;z-index:10}
+#hud span{color:#5effd4;font-weight:500}
+#bst{position:absolute;bottom:52px;left:50%;transform:translateX(-50%);font-size:.56rem;letter-spacing:.18em;color:rgba(94,255,212,.42);white-space:nowrap;pointer-events:none;z-index:10}
+#ctrl{position:absolute;bottom:13px;left:50%;transform:translateX(-50%);display:flex;gap:7px;z-index:10}
+.btn{background:rgba(0,0,0,.65);border:1px solid rgba(94,255,212,.16);color:rgba(94,255,212,.55);padding:7px 14px;border-radius:999px;font-size:.58rem;font-family:'JetBrains Mono',monospace;cursor:pointer;transition:all .2s;letter-spacing:.08em;white-space:nowrap}
+.btn:hover,.btn.on{background:rgba(94,255,212,.1);border-color:rgba(94,255,212,.5);color:rgba(94,255,212,.9)}
+</style>
+</head>
+<body>
+<div id="ow">
+  <canvas id="ocean"></canvas>
+  <div id="hud">
+    depth &nbsp;&nbsp;<span id="hd">0m</span><br/>
+    temp &nbsp;&nbsp;&nbsp;<span id="ht">17°C</span><br/>
+    behavior &nbsp;<span id="hb">pyloric rhythm</span><br/>
+    freq &nbsp;&nbsp;&nbsp;&nbsp;<span id="hf">1.0 Hz</span><br/>
+    AB spikes &nbsp;<span id="hs">0</span>
+  </div>
+  <div id="bst"></div>
+  <div id="ctrl">
+    <button class="btn" id="bf" onclick="dropFood()">drop food</button>
+    <button class="btn" id="bs" onclick="doStartle()">startle</button>
+    <button class="btn" id="bfi" onclick="spawnFish()">spawn fish</button>
+    <button class="btn" id="bn" onclick="toggleNight()">night mode</button>
+  </div>
+</div>
+<div id="np">
+  <div class="pt">STG · LIVE NEURAL CIRCUIT<span class="badge">Homarus americanus</span></div>
+  <div id="cw"><canvas id="circ"></canvas></div>
+  <div id="sw">
+    <div id="sh"><span>VOLTAGE TRACES · 4s window</span><span id="shz">1.0 Hz</span></div>
+    <canvas id="scope"></canvas>
+  </div>
+  <div id="leg">
+    <div class="li"><div class="ld" style="background:#ff6b35"></div>AB — pacemaker (anterior burster)</div>
+    <div class="li"><div class="ld" style="background:#f9c74f"></div>PD — pyloric dilator</div>
+    <div class="li"><div class="ld" style="background:#4ecdc4"></div>LP — lateral pyloric</div>
+    <div class="li"><div class="ld" style="background:#90be6d"></div>PY — pyloric constrictor</div>
+    <div class="li"><div class="ld" style="background:#c77dff"></div>IC / VD — interneurons</div>
+    <div class="li"><div class="ld" style="background:#5bc0eb"></div>LG / MG / GM — gastric mill</div>
+    <div class="lsep">─── excitatory &nbsp;&nbsp; ╌╌╌ inhibitory</div>
+  </div>
+</div>
+
+<script>
+// ════════════════════════════════════════════════════════
+//  LOBSTER STG SIMULATION — v3
+//  Top-down perspective, IK legs with stepped gait,
+//  3D-shaded shell, all DOFs driven by neural circuit
+// ════════════════════════════════════════════════════════
+const lerp  = (a,b,t)=>a+(b-a)*t;
+const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
+const rand  = (a,b)=>Math.random()*(b-a)+a;
+const mod1  = v=>((v%1)+1)%1;
+const TAU   = Math.PI*2;
+
+// ── STATE ────────────────────────────────────────────
+let simT=0, freqMod=1, ampMod=1, startleAmt=0, feedDrive=0;
+let nightMode=false, sunlight=1;
+let totalSpk=0, lastABt=0;
+
+// ── STG NEURAL CIRCUIT ───────────────────────────────
+const CYCLE=1000;
+const NEURONS=[
+  {id:'AB', lb:'AB',  g:'pyl',c:'#ff6b35',ph:.00,du:.17,sk:4,gx:.50,gy:.10,mo:'body'},
+  {id:'PD1',lb:'PD₁', g:'pyl',c:'#f9c74f',ph:.01,du:.16,sk:3,gx:.30,gy:.27,mo:'tailL'},
+  {id:'PD2',lb:'PD₂', g:'pyl',c:'#f9c74f',ph:.01,du:.16,sk:3,gx:.70,gy:.27,mo:'tailR'},
+  {id:'LP', lb:'LP',  g:'pyl',c:'#4ecdc4',ph:.36,du:.22,sk:5,gx:.22,gy:.50,mo:'claw'},
+  {id:'IC', lb:'IC',  g:'pyl',c:'#c77dff',ph:.27,du:.13,sk:2,gx:.78,gy:.50,mo:'head'},
+  {id:'VD', lb:'VD',  g:'pyl',c:'#d8b4fe',ph:.31,du:.13,sk:2,gx:.88,gy:.37,mo:'ant'},
+  {id:'PY1',lb:'PY₁', g:'pyl',c:'#90be6d',ph:.57,du:.20,sk:5,gx:.25,gy:.72,mo:'legA'},
+  {id:'PY2',lb:'PY₂', g:'pyl',c:'#90be6d',ph:.59,du:.20,sk:5,gx:.50,gy:.80,mo:'legB'},
+  {id:'PY3',lb:'PY₃', g:'pyl',c:'#90be6d',ph:.61,du:.20,sk:5,gx:.75,gy:.72,mo:'legC'},
+  {id:'LG', lb:'LG',  g:'gas',c:'#5bc0eb',ph:.00,du:.30,sk:4,gx:.10,gy:.30,mo:'antA',fr:.11},
+  {id:'MG', lb:'MG',  g:'gas',c:'#5bc0eb',ph:.50,du:.30,sk:4,gx:.10,gy:.58,mo:'antB',fr:.11},
+  {id:'DG', lb:'DG',  g:'gas',c:'#7dd3fc',ph:.15,du:.22,sk:3,gx:.10,gy:.44,mo:'rost',fr:.11},
+  {id:'GM1',lb:'GM₁', g:'gas',c:'#38bdf8',ph:.55,du:.20,sk:3,gx:.90,gy:.58,mo:'mand',fr:.11},
+  {id:'GM2',lb:'GM₂', g:'gas',c:'#38bdf8',ph:.58,du:.20,sk:3,gx:.90,gy:.72,mo:'tail',fr:.11},
+];
+const SYNS=[
+  {f:'AB',t:'PD1',ty:'e',w:.85},{f:'AB',t:'PD2',ty:'e',w:.85},
+  {f:'AB',t:'LP',ty:'i',w:1.3},{f:'AB',t:'PY1',ty:'i',w:1.0},{f:'AB',t:'PY2',ty:'i',w:1.0},
+  {f:'AB',t:'PY3',ty:'i',w:.9},{f:'AB',t:'IC',ty:'i',w:.65},
+  {f:'PD1',t:'LP',ty:'i',w:.9},{f:'PD2',t:'LP',ty:'i',w:.9},
+  {f:'PD1',t:'PY1',ty:'i',w:.6},{f:'PD2',t:'PY2',ty:'i',w:.6},
+  {f:'LP',t:'PD1',ty:'i',w:.5},{f:'LP',t:'PD2',ty:'i',w:.5},
+  {f:'LP',t:'PY1',ty:'i',w:.55},{f:'LP',t:'PY2',ty:'i',w:.5},
+  {f:'LP',t:'IC',ty:'e',w:.55},{f:'IC',t:'VD',ty:'e',w:.7},{f:'IC',t:'PY3',ty:'i',w:.4},
+  {f:'LG',t:'MG',ty:'i',w:.8},{f:'MG',t:'LG',ty:'i',w:.8},
+  {f:'LG',t:'DG',ty:'e',w:.6},{f:'MG',t:'GM1',ty:'e',w:.7},{f:'MG',t:'GM2',ty:'e',w:.65},
+  {f:'DG',t:'GM1',ty:'i',w:.4},{f:'AB',t:'LG',ty:'e',w:.3},{f:'LP',t:'LG',ty:'e',w:.35},
+];
+
+function spikeV(p){
+  if(p<.08)return lerp(-65,30,p/.08);
+  if(p<.18)return lerp(30,-82,(p-.08)/.10);
+  if(p<.44)return lerp(-82,-67,(p-.18)/.26);
+  return -67+4*Math.sin(p*Math.PI);
+}
+function silentV(cp,du){
+  const t=(cp-du)/(1-du);
+  return -68-9*Math.exp(-t*3.5)+4*(1-Math.exp(-t*1.2));
+}
+function nState(n,t){
+  const fr=n.fr||1,period=CYCLE/(freqMod*fr);
+  const cp=mod1((t+n.ph*period)/period);
+  const du=Math.min(n.du*(1+feedDrive*.25+startleAmt*.4),.8);
+  const active=cp<du;
+  let v=active?spikeV(mod1(cp/du*n.sk))*ampMod+(Math.random()-.5)*2.8+startleAmt*14
+              :silentV(cp,du)*ampMod+(Math.random()-.5)*1.8;
+  if(n.id==='AB'&&active&&cp<.02&&t-lastABt>150){lastABt=t;totalSpk++;}
+  return{active,v,cp};
+}
+const sm={};NEURONS.forEach(n=>sm[n.id]=0);
+const MA=.07;
+function getMot(){
+  return{
+    tailAmp:sm['AB']*.7+startleAmt,
+    tailFlex:startleAmt*1.8,
+    clawOpen:sm['LP']*(1+feedDrive*.8),
+    legDrive:(sm['PY1']+sm['PY2']+sm['PY3'])/3,
+    antAmp:(sm['LG']+sm['MG'])*.85+startleAmt*1.3,
+    antPhase:sm['LG']-sm['MG'],
+    headNod:sm['IC']*.3,
+    bodyBob:sm['AB']*.22,
+    rostrum:sm['DG']*.4,
+    totalAct:Object.values(sm).reduce((a,v)=>a+v,0)/NEURONS.length,
+  };
+}
+
+// ── HISTORY ──────────────────────────────────────────
+const HLEN=1600,TRACE=['AB','LP','PY2'],hist={},hidx={};
+TRACE.forEach(id=>{hist[id]=new Float32Array(HLEN).fill(-68);hidx[id]=0;});
+let hRate=0;
+
+// ── CANVAS ───────────────────────────────────────────
+const oc=document.getElementById('ocean'),ctx=oc.getContext('2d');
+const cc=document.getElementById('circ'), cctx=cc.getContext('2d');
+const sc=document.getElementById('scope'),sctx=sc.getContext('2d');
+function resize(){
+  const ow=document.getElementById('ow');
+  oc.width=ow.clientWidth;oc.height=ow.clientHeight;
+  const cw=document.getElementById('cw');
+  cc.width=cw.clientWidth;cc.height=cw.clientHeight;
+  sc.width=document.getElementById('sw').clientWidth;sc.height=112;
+}
+resize();window.addEventListener('resize',resize);
+const W=()=>oc.width,H=()=>oc.height;
+
+// ── ENVIRONMENT ──────────────────────────────────────
+const weeds=Array.from({length:14},()=>({x:rand(.02,.98),sw:rand(0,TAU),spd:rand(.006,.017),segs:Math.floor(rand(5,13)),col:`hsl(${rand(110,150)},${rand(44,68)}%,${rand(14,28)}%)`}));
+const rocks=Array.from({length:9},()=>({x:rand(.03,.97),rw:rand(25,85),rh:rand(12,44),col:`hsl(${rand(200,228)},${rand(8,18)}%,${rand(11,22)}%)`,pts:Array.from({length:7},(_,j)=>({a:j/7*TAU,r:rand(.62,1)}))}));
+const caustics=Array.from({length:32},()=>({x:rand(0,1),y:rand(0,.6),r:rand(.012,.038),a:rand(0,TAU),spd:rand(.003,.011),ph:rand(0,TAU)}));
+const motes=Array.from({length:120},()=>({x:rand(0,1),y:rand(0,1),vx:rand(-.00012,.00012),vy:rand(.00004,.00018),r:rand(.4,2.2),a:rand(.04,.24),bub:Math.random()>.72}));
+const lbubs=[],foods=[],fishes=[];
+
+// ════════════════════════════════════════════════════════
+//  IK + LOBSTER STATE
+// ════════════════════════════════════════════════════════
+
+// 2-bone IK: place foot at (tx,ty) from root (rx,ry) with bone lengths l1,l2
+// flip: +1 or -1 for knee bend direction
+function ik2(rx,ry,tx,ty,l1,l2,flip=1){
+  const dx=tx-rx,dy=ty-ry;
+  const d=clamp(Math.hypot(dx,dy),Math.abs(l1-l2)+.01,l1+l2-.01);
+  const cosA=(l1*l1+d*d-l2*l2)/(2*l1*d);
+  const baseAng=Math.atan2(dy,dx);
+  const a=Math.acos(clamp(cosA,-1,1));
+  const ang=baseAng+flip*a;
+  return{kx:rx+l1*Math.cos(ang),ky:ry+l1*Math.sin(ang)};
+}
+
+// Draw a tapered limb segment (body-space)
+function limb(x1,y1,x2,y2,w1,w2,ca,cb){
+  const ang=Math.atan2(y2-y1,x2-x1)+Math.PI/2;
+  const cx=Math.cos(ang),cy=Math.sin(ang);
+  ctx.beginPath();
+  ctx.moveTo(x1+cx*w1,y1+cy*w1);
+  ctx.lineTo(x2+cx*w2,y2+cy*w2);
+  ctx.lineTo(x2-cx*w2,y2-cy*w2);
+  ctx.lineTo(x1-cx*w1,y1-cy*w1);
+  ctx.closePath();
+  const g=ctx.createLinearGradient(x1,y1,x2,y2);
+  g.addColorStop(0,ca);g.addColorStop(1,cb);
+  ctx.fillStyle=g;ctx.fill();
+  ctx.strokeStyle='rgba(0,0,0,.22)';ctx.lineWidth=.7;ctx.stroke();
+}
+
+// Draw an ellipse with 3D radial gradient shading
+function shell(cx,cy,rx,ry,rot,colTop,colMid,colEdge){
+  ctx.save();ctx.translate(cx,cy);ctx.rotate(rot);
+  ctx.beginPath();ctx.ellipse(0,0,rx,ry,0,0,TAU);
+  const g=ctx.createRadialGradient(-rx*.3,-ry*.35,0,0,0,Math.max(rx,ry));
+  g.addColorStop(0,colTop);g.addColorStop(.5,colMid);g.addColorStop(1,colEdge);
+  ctx.fillStyle=g;ctx.fill();
+  ctx.strokeStyle='rgba(0,0,0,.28)';ctx.lineWidth=.9;ctx.stroke();
+  ctx.restore();
+}
+
+// Highlight (wet specular reflection)
+function specular(cx,cy,rx,ry,rot,alpha){
+  ctx.save();ctx.translate(cx,cy);ctx.rotate(rot);
+  ctx.beginPath();ctx.ellipse(-rx*.28,-ry*.32,rx*.38,ry*.28,-.4,0,TAU);
+  const g=ctx.createRadialGradient(-rx*.28,-ry*.32,0,-rx*.28,-ry*.32,rx*.38);
+  g.addColorStop(0,`rgba(255,235,210,${alpha})`);g.addColorStop(1,'rgba(255,235,210,0)');
+  ctx.fillStyle=g;ctx.fill();ctx.restore();
+}
+
+// LOB position
+const LOB={
+  x:.5,y:.78,           // normalized world position
+  tx:.5,ty:.78,
+  vx:0,vy:0,
+  ang:0,                // heading (radians, 0=right)
+  state:'idle',timer:0,
+  blinkT:160,blink:0,
+  // IK leg feet (world px) — 5 pairs = 10 legs
+  feet:[],
+  fSwingT:[],           // swing progress [0,1]
+  fSwinging:[],
+  fSwingFrom:[],        // [{x,y}]
+  fSwingTo:[],
+  lastStep:0,
+};
+// Initialize leg foot positions
+function initFeet(){
+  const w=W(),h=H();
+  LOB.feet=[];LOB.fSwingT=[];LOB.fSwinging=[];LOB.fSwingFrom=[];LOB.fSwingTo=[];
+  const offsX=[18,8,-2,-12,-22]; // hip x offsets along carapace
+  for(let i=0;i<5;i++){
+    for(const sd of[-1,1]){
+      const hipW=LOB.x*w+offsX[i];
+      const hipH=LOB.y*h;
+      LOB.feet.push({x:hipW+sd*32,y:hipH+sd*10});
+      LOB.fSwingT.push(1);
+      LOB.fSwinging.push(false);
+      LOB.fSwingFrom.push({x:hipW+sd*32,y:hipH});
+      LOB.fSwingTo.push({x:hipW+sd*32,y:hipH});
+    }
+  }
+}
+initFeet();
+
+// ── LOBSTER AI ────────────────────────────────────────
+const LSPD=.0013;
+function aiStep(mot){
+  LOB.timer--;
+  LOB.blinkT--;
+  if(LOB.blinkT<=0){LOB.blink=1;setTimeout(()=>LOB.blink=0,80);LOB.blinkT=rand(80,240);}
+  let nf=null,nfd=1e9;
+  for(const f of foods){if(!f.eaten){const d=Math.hypot(f.x-LOB.x,f.y-LOB.y);if(d<nfd){nfd=d;nf=f;}}}
+  let bfish=null,bfd=1e9;
+  for(const f of fishes){if(f.big){const d=Math.hypot(f.x-LOB.x,f.y-LOB.y);if(d<bfd){bfd=d;bfish=f;}}}
+  if(startleAmt>.4)LOB.state='flee';
+  else if(nf&&nfd<.28){LOB.state='seek';LOB.tx=nf.x;LOB.ty=Math.max(nf.y,.67);}
+  else if(LOB.timer<=0){
+    Math.random()>.58?(LOB.tx=rand(.08,.92),LOB.ty=rand(.72,.88),LOB.state='walk',LOB.timer=rand(100,260))
+                     :(LOB.state='idle',LOB.timer=rand(60,180));
+  }
+  let dx=0,dy=0;
+  if(LOB.state==='flee'&&bfish){dx=LOB.x-bfish.x;dy=LOB.y-bfish.y;}
+  else if(LOB.state==='seek'&&nf){dx=nf.x-LOB.x;dy=nf.y-LOB.y;}
+  else if(LOB.state==='walk'){dx=LOB.tx-LOB.x;dy=LOB.ty-LOB.y;}
+  const dist=Math.hypot(dx,dy);
+  const spd=LOB.state==='flee'?LSPD*3.5:LSPD;
+  if(dist>.015){
+    LOB.vx=lerp(LOB.vx,(dx/dist)*spd,.11);
+    LOB.vy=lerp(LOB.vy,(dy/dist)*spd*.34,.11);
+    LOB.ang=lerp(LOB.ang,Math.atan2(dy,dx),.09);
+  }else{LOB.vx*=.84;LOB.vy*=.84;}
+  LOB.x=clamp(LOB.x+LOB.vx,.04,.96);
+  LOB.y=clamp(LOB.y+LOB.vy,.62,.92);
+  if(nf&&nfd<.04){nf.eaten=true;feedDrive=Math.min(feedDrive+.4,1);}
+  if(bfish&&bfd<.12&&startleAmt<.1)doStartle();
+  // bubble
+  if(Math.random()<mot.totalAct*.35+.02)
+    lbubs.push({x:LOB.x+rand(-.013,.013),y:LOB.y-.018,vy:rand(.0007,.0019),vx:rand(-.0001,.0001),r:rand(1.2,3.6),a:.44});
+  // IK foot stepping
+  stepFeet(mot);
+}
+
+// ── IK FOOT STEPPING ─────────────────────────────────
+// Stepped walking gait: each foot has an ideal rest position in body-space.
+// When the body moves far enough that the foot can't reach its ideal, it steps.
+// Stepping is a smooth parabolic arc. Timing is gated by PY neuron activity.
+const HIP_X=[18,8,-2,-12,-22]; // hip positions along body x-axis
+const HIP_Y_OFFSET=12;          // lateral hip offset from body centerline
+const FOOT_REST_LAT=30;         // lateral foot rest distance
+const FOOT_REST_FWD=[-5,-2,0,2,4]; // fore-aft offset per leg pair
+const STRIDE_THRESH=22;          // how far foot can be from ideal before stepping
+const SWING_DUR=180;             // ms for one swing
+
+function getIdealFoot(legIdx,side,worldAng){
+  const i=Math.floor(legIdx/2), sd=legIdx%2===0?-1:1;
+  const hipLoc_x=HIP_X[i], hipLoc_y=HIP_Y_OFFSET*sd;
+  // transform hip to world
+  const cos=Math.cos(worldAng),sin=Math.sin(worldAng);
+  const hx=LOB.x*W()+cos*hipLoc_x-sin*hipLoc_y;
+  const hy=LOB.y*H()+sin*hipLoc_x+cos*hipLoc_y;
+  // ideal foot extends laterally and slightly fore-aft
+  const fwdOff=FOOT_REST_FWD[i];
+  const latOff=sd*FOOT_REST_LAT;
+  const fx=hx+cos*fwdOff-sin*latOff;
+  const fy=hy+sin*fwdOff+cos*latOff;
+  return{hx,hy,fx,fy};
+}
+
+// gait phases — legs that can step together (don't destabilize)
+// Classic alternating tetrapod-like: odd legs one phase, even legs other
+const GAIT_PHASE=[0,Math.PI,Math.PI,0,0,Math.PI,Math.PI,0,0,Math.PI];
+
+function stepFeet(mot){
+  const legActivity=mot.legDrive;
+  const now=simT;
+  // update swinging feet
+  for(let li=0;li<10;li++){
+    if(LOB.fSwinging[li]){
+      LOB.fSwingT[li]+=16/SWING_DUR; // approximate ms per frame
+      if(LOB.fSwingT[li]>=1){
+        LOB.fSwingT[li]=1;LOB.fSwinging[li]=false;
+        LOB.feet[li].x=LOB.fSwingTo[li].x;
+        LOB.feet[li].y=LOB.fSwingTo[li].y;
+      }else{
+        const t=LOB.fSwingT[li];
+        const ease=t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2;
+        LOB.feet[li].x=lerp(LOB.fSwingFrom[li].x,LOB.fSwingTo[li].x,ease);
+        LOB.feet[li].y=lerp(LOB.fSwingFrom[li].y,LOB.fSwingTo[li].y,ease);
+      }
+    }
+  }
+  // count how many legs are swinging
+  const swingCount=LOB.fSwinging.filter(Boolean).length;
+  if(swingCount>=3)return; // limit simultaneous swings for stability
+  // check each foot
+  for(let li=0;li<10;li++){
+    if(LOB.fSwinging[li])continue;
+    const{fx,fy}=getIdealFoot(li,0,LOB.ang);
+    const dx=LOB.feet[li].x-fx, dy=LOB.feet[li].y-fy;
+    const err=Math.hypot(dx,dy);
+    const speedFactor=LOB.state==='flee'?2.5:1;
+    const threshold=STRIDE_THRESH/(speedFactor*.5+.5);
+    if(err>threshold){
+      // trigger a step
+      LOB.fSwinging[li]=true;
+      LOB.fSwingT[li]=0;
+      LOB.fSwingFrom[li]={x:LOB.feet[li].x,y:LOB.feet[li].y};
+      // step to slightly ahead of ideal (overshoot for speed)
+      const overshoot=1.15+legActivity*.25+startleAmt*.5;
+      const vlen=Math.hypot(LOB.vx,LOB.vy);
+      const stpAheadX=vlen>0?LOB.vx/vlen*10:0;
+      const stpAheadY=vlen>0?LOB.vy/vlen*10:0;
+      LOB.fSwingTo[li]={x:fx+stpAheadX*overshoot,y:fy+stpAheadY*overshoot};
+    }
+  }
+}
+
+// ════════════════════════════════════════════════════════
+//  LOBSTER RENDERER — top-down perspective
+// ════════════════════════════════════════════════════════
+function drawLobster(mot){
+  const w=W(),h=H();
+  const lx=LOB.x*w, ly=LOB.y*h;
+  ctx.save();
+
+  // Ground shadow
+  ctx.save();ctx.translate(lx,ly+14);
+  ctx.beginPath();ctx.ellipse(0,0,52,22,LOB.ang,0,TAU);
+  ctx.fillStyle='rgba(0,0,0,.22)';ctx.filter='blur(8px)';ctx.fill();ctx.filter='none';
+  ctx.restore();
+
+  ctx.translate(lx,ly);ctx.rotate(LOB.ang);
+  const t=simT;
+
+  // ── WALKING LEGS (drawn behind body) ──────────────
+  const offsX=[18,8,-2,-12,-22];
+  for(let i=0;i<5;i++){
+    for(let si=0;si<2;si++){
+      const sd=si===0?-1:1;
+      const li=i*2+si;
+      // Hip in body-space
+      const hipBX=offsX[i], hipBY=HIP_Y_OFFSET*sd;
+      // Foot in world-space → transform back to body-space
+      const cos=Math.cos(-LOB.ang),sin=Math.sin(-LOB.ang);
+      const dwx=LOB.feet[li].x-lx, dwy=LOB.feet[li].y-ly;
+      const ftBX=dwx*cos-dwy*sin, ftBY=dwx*sin+dwy*cos;
+      // Lift during swing
+      const liftH=LOB.fSwinging[li]?Math.sin(LOB.fSwingT[li]*Math.PI)*-8:0;
+      // IK solve — knee bends outward (away from body)
+      const kflip=sd;
+      const{kx,ky}=ik2(hipBX,hipBY,ftBX,ftBY+liftH,20,18,kflip);
+      // Draw segments — coxa-merus (upper)
+      const thickness=i<2?3.8:3.2;
+      limb(hipBX,hipBY,kx,ky,thickness,thickness*.72,'hsl(8,70%,36%)','hsl(4,62%,27%)');
+      // carpus-propodus (lower)
+      limb(kx,ky,ftBX,ftBY+liftH,thickness*.72,thickness*.35,'hsl(4,62%,27%)','hsl(2,54%,21%)');
+      // dactyl tip
+      ctx.beginPath();ctx.arc(ftBX,ftBY+liftH,2.2,0,TAU);
+      ctx.fillStyle='hsl(2,50%,18%)';ctx.fill();
+      // joint knob at knee
+      ctx.beginPath();ctx.arc(kx,ky,thickness*.55,0,TAU);
+      ctx.fillStyle='hsl(6,65%,30%)';ctx.fill();
+    }
+  }
+
+  // ── TAIL FAN (uropods + telson) ───────────────────
+  const fanOpen=.28+mot.tailAmp*.22+startleAmt*.35;
+  const tailWag=mot.tailAmp*Math.sin(t*.042)*3+mot.tailFlex*Math.sin(t*.18)*10;
+  ctx.save();ctx.rotate(Math.PI);
+  for(let f=0;f<5;f++){
+    const fa=(f-2)*fanOpen*.32;
+    ctx.save();ctx.rotate(fa);
+    const fl=28+startleAmt*6;
+    ctx.beginPath();ctx.moveTo(0,0);
+    ctx.ellipse(fl/2+2,tailWag*(f-2)*.3,fl/2,5+Math.abs(f-2)*.8,0,0,TAU);
+    const sg=ctx.createRadialGradient(fl/2,0,0,0,0,fl);
+    sg.addColorStop(0,'hsl(12,82%,46%)');sg.addColorStop(1,'hsl(4,72%,26%)');
+    ctx.fillStyle=sg;ctx.fill();
+    ctx.strokeStyle='rgba(0,0,0,.22)';ctx.lineWidth=.6;ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+
+  // ── ABDOMEN SEGMENTS ──────────────────────────────
+  for(let seg=5;seg>=0;seg--){
+    const sx=-(seg+1)*10-8;
+    const sw=20-seg*1.6, sh=sw*.72;
+    shell(sx,tailWag*(seg/5)*.4,sw,sh,0,
+      'hsl(12,86%,54%)','hsl(6,80%,40%)','hsl(2,72%,25%)');
+    if(seg<5){// segment groove lines
+      ctx.beginPath();ctx.moveTo(sx+sw*.8,-sh*.6);ctx.lineTo(sx+sw*.8,sh*.6);
+      ctx.strokeStyle='rgba(0,0,0,.18)';ctx.lineWidth=.6;ctx.stroke();
+    }
+    specular(sx,0,sw,sh,0,.28);
+  }
+
+  // ── CARAPACE (main dorsal shell) ──────────────────
+  shell(0,0,40,24,0,'hsl(14,90%,60%)','hsl(8,85%,44%)','hsl(2,76%,26%)');
+  // hepatic + cervical grooves
+  ctx.save();
+  ctx.beginPath();ctx.ellipse(4,0,34,18,0,Math.PI*.1,Math.PI*.9);
+  ctx.strokeStyle='rgba(0,0,0,.12)';ctx.lineWidth=1;ctx.stroke();
+  ctx.beginPath();ctx.ellipse(-5,0,34,18,0,-Math.PI*.9,-Math.PI*.1);
+  ctx.strokeStyle='rgba(0,0,0,.12)';ctx.lineWidth=.8;ctx.stroke();
+  ctx.restore();
+  // surface tubercles (bumps)
+  for(let i=0;i<12;i++){
+    const bx=rand(-28,28),by=rand(-16,16);
+    if(bx*bx/1600+by*by/576>1)continue;
+    ctx.beginPath();ctx.arc(bx,by,rand(.8,1.8),0,TAU);
+    ctx.fillStyle='rgba(255,180,130,.12)';ctx.fill();
+  }
+  specular(0,0,40,24,0,.32);
+
+  // ── HEAD ──────────────────────────────────────────
+  ctx.save();ctx.rotate(mot.headNod*.2);
+  shell(28,0,20,13,0,'hsl(14,88%,58%)','hsl(8,83%,44%)','hsl(3,75%,28%)');
+  specular(28,0,20,13,0,.28);
+  // rostrum spike
+  ctx.beginPath();ctx.moveTo(44,-2.5);ctx.lineTo(56,0);ctx.lineTo(44,2.5);
+  ctx.fillStyle='hsl(5,78%,32%)';ctx.fill();
+  // eyes on stalks
+  const blS=LOB.blink?.1:1;
+  for(const ey of[-1,1]){
+    ctx.save();ctx.translate(38,ey*8);
+    // stalk
+    ctx.beginPath();ctx.moveTo(-2,0);ctx.lineTo(3,ey*3);
+    ctx.strokeStyle='hsl(6,68%,28%)';ctx.lineWidth=2.5;ctx.stroke();
+    ctx.translate(4,ey*3.5);
+    // cornea
+    ctx.beginPath();ctx.ellipse(0,0,4.8,4.8*blS,0,0,TAU);
+    ctx.fillStyle='rgba(10,10,12,.88)';ctx.fill();
+    ctx.strokeStyle='hsl(6,60%,22%)';ctx.lineWidth=1.5;ctx.stroke();
+    // glint
+    if(blS>.2){ctx.beginPath();ctx.arc(-1.2,-1.2,1.3,0,TAU);ctx.fillStyle='rgba(255,255,255,.72)';ctx.fill();}
+    ctx.restore();
+  }
+  // antennules
+  for(const ey of[-1,1]){
+    const sw=Math.sin(t*.034+ey)*5;
+    ctx.beginPath();ctx.moveTo(44,ey*5);ctx.quadraticCurveTo(52,ey*(5+sw*.4),58,ey*(sw+7));
+    ctx.strokeStyle='rgba(200,72,22,.5)';ctx.lineWidth=.9;ctx.stroke();
+  }
+  ctx.restore(); // head
+
+  // ── ANTENNAE ──────────────────────────────────────
+  for(const ey of[-1,1]){
+    const sw=(mot.antPhase*ey*28+Math.sin(t*.018+ey)*11)*mot.antAmp;
+    ctx.beginPath();ctx.moveTo(44,ey*6);
+    ctx.bezierCurveTo(60,ey*(6+sw*.28),86,ey*(sw*.55+9),108,ey*(sw+13));
+    ctx.strokeStyle='rgba(195,60,18,.68)';ctx.lineWidth=1.25;ctx.lineCap='round';ctx.stroke();
+  }
+
+  // ── CHELIPEDS (large claws — drawn last, front) ──
+  const clOp=mot.clawOpen;
+  for(const sd of[-1,1]){
+    // arm: 3 joints - shoulder → merus → carpus → propodus+chela
+    const shx=32,shy=sd*15;
+    // merus
+    const mx=shx+10,my=shy+sd*9;
+    limb(shx,shy,mx,my,5.5,4.5,'hsl(10,78%,40%)','hsl(6,72%,34%)');
+    ctx.beginPath();ctx.arc(mx,my,4.2,0,TAU);ctx.fillStyle='hsl(6,68%,32%)';ctx.fill();
+    // carpus
+    const cx2=mx+11,cy2=my+sd*7;
+    limb(mx,my,cx2,cy2,4.5,4,'hsl(6,72%,34%)','hsl(4,66%,30%)');
+    ctx.beginPath();ctx.arc(cx2,cy2,3.8,0,TAU);ctx.fillStyle='hsl(4,62%,28%)';ctx.fill();
+    // propodus body
+    shell(cx2+5,cy2+sd*2,10,6,Math.atan2(cy2-my,cx2-mx),'hsl(8,78%,40%)','hsl(5,72%,34%)','hsl(2,64%,26%)');
+    // chelae (fingers)
+    const fingerAng=Math.atan2(cy2+sd*2-my,cx2+5-mx);
+    ctx.save();ctx.translate(cx2+5,cy2+sd*2);ctx.rotate(fingerAng);
+    const oa=clOp*.48;
+    ctx.save();ctx.rotate(-oa);
+    ctx.beginPath();ctx.moveTo(5,0);ctx.lineTo(17,-2.5);ctx.lineTo(20,0);ctx.lineTo(11,1.8);ctx.closePath();
+    const g1=ctx.createLinearGradient(5,0,20,0);g1.addColorStop(0,'hsl(10,82%,44%)');g1.addColorStop(1,'hsl(6,76%,35%)');
+    ctx.fillStyle=g1;ctx.fill();ctx.strokeStyle='rgba(0,0,0,.2)';ctx.lineWidth=.6;ctx.stroke();ctx.restore();
+    ctx.save();ctx.rotate(oa);
+    ctx.beginPath();ctx.moveTo(5,0);ctx.lineTo(17,2.5);ctx.lineTo(20,0);ctx.lineTo(11,-1.8);ctx.closePath();
+    const g2=ctx.createLinearGradient(5,0,20,0);g2.addColorStop(0,'hsl(4,74%,34%)');g2.addColorStop(1,'hsl(2,68%,27%)');
+    ctx.fillStyle=g2;ctx.fill();ctx.strokeStyle='rgba(0,0,0,.2)';ctx.lineWidth=.6;ctx.stroke();ctx.restore();
+    ctx.restore();
+  }
+
+  ctx.restore(); // end lobster transform
+}
+
+// ════════════════════════════════════════════════════════
+//  OCEAN ENVIRONMENT
+// ════════════════════════════════════════════════════════
+function drawBG(w,h){
+  const sl=sunlight;
+  const g=ctx.createLinearGradient(0,0,0,h);
+  g.addColorStop(0,  `rgb(${lerp(0,8,sl)|0},${lerp(10,58,sl)|0},${lerp(30,112,sl)|0})`);
+  g.addColorStop(.4, `rgb(${lerp(0,4,sl)|0},${lerp(8,38,sl)|0},${lerp(22,80,sl)|0})`);
+  g.addColorStop(.75,`rgb(2,14,32)`);g.addColorStop(1,`rgb(1,6,15)`);
+  ctx.fillStyle=g;ctx.fillRect(0,0,w,h);
+  if(sl>.06){
+    for(const c of caustics){
+      c.a+=c.spd;
+      const cx=c.x*w,cy=c.y*h*0.65;
+      const rr=c.r*w*(.5+.5*Math.sin(c.a+c.ph));
+      const cg=ctx.createRadialGradient(cx,cy,0,cx,cy,rr);
+      cg.addColorStop(0,`rgba(85,175,255,${.028*sl})`);cg.addColorStop(1,'rgba(0,0,0,0)');
+      ctx.fillStyle=cg;ctx.beginPath();ctx.ellipse(cx,cy,rr,rr*.25,c.a*.42,0,TAU);ctx.fill();
+    }
+  }
+  for(const p of motes){
+    p.x+=p.vx;p.y+=p.vy;
+    if(p.y>1.01)p.y=-.01;if(p.x<-.01)p.x=1.01;if(p.x>1.01)p.x=-.01;
+    ctx.beginPath();
+    if(p.bub){ctx.arc(p.x*w,p.y*h,p.r,0,TAU);ctx.strokeStyle=`rgba(135,205,255,${p.a*sl*.62})`;ctx.lineWidth=.6;ctx.stroke();}
+    else{ctx.arc(p.x*w,p.y*h,p.r*.65,0,TAU);ctx.fillStyle=`rgba(160,215,255,${p.a*sl*.48})`;ctx.fill();}
+  }
+}
+function drawBed(w,h,t){
+  const sg=ctx.createLinearGradient(0,h*.81,0,h);
+  sg.addColorStop(0,'hsl(218,22%,13%)');sg.addColorStop(1,'hsl(215,28%,7%)');
+  ctx.fillStyle=sg;ctx.beginPath();ctx.moveTo(0,h*.856);
+  for(let x=0;x<=w;x+=14)ctx.lineTo(x,h*.856+Math.sin(x*.015+t*.0012)*5+Math.sin(x*.005)*9);
+  ctx.lineTo(w,h);ctx.lineTo(0,h);ctx.closePath();ctx.fill();
+  for(let i=0;i<55;i++){
+    ctx.beginPath();ctx.arc(((i*193+t*.2)%w),(h*.87+((i*43)%(h*.11))),rand(.4,2.2),0,TAU);
+    ctx.fillStyle=`rgba(170,150,90,${rand(.02,.07)})`;ctx.fill();
+  }
+}
+function drawRocks(w,h){
+  for(const r of rocks){
+    ctx.save();ctx.translate(r.x*w,h*.847);ctx.beginPath();
+    for(let i=0;i<r.pts.length;i++){const p=r.pts[i];const px=Math.cos(p.a)*r.rw*p.r,py=Math.sin(p.a)*r.rh*p.r*.56;i===0?ctx.moveTo(px,py):ctx.lineTo(px,py);}
+    ctx.closePath();ctx.fillStyle=r.col;ctx.fill();ctx.strokeStyle='rgba(255,255,255,.02)';ctx.lineWidth=.7;ctx.stroke();ctx.restore();
+  }
+}
+function drawWeeds(w,h,t){
+  for(const wd of weeds){
+    wd.sw+=wd.spd;const wx=wd.x*w,segH=h*.09/wd.segs;
+    ctx.save();ctx.beginPath();let cx=wx,cy=h*.852;ctx.moveTo(cx,cy);
+    for(let i=0;i<wd.segs;i++){const sw=Math.sin(wd.sw+i*.44)*((i+1)/wd.segs)*13;cx+=sw;cy-=segH;ctx.lineTo(cx,cy);}
+    ctx.strokeStyle=wd.col;ctx.lineWidth=2.7;ctx.lineCap='round';ctx.stroke();ctx.restore();
+  }
+}
+function drawFish(w,h){
+  for(let i=fishes.length-1;i>=0;i--){
+    const f=fishes[i];f.x+=f.vx;f.y+=f.vy;f.wob+=f.ws;
+    if(f.x<-.12||f.x>1.12){fishes.splice(i,1);continue;}
+    ctx.save();ctx.translate(f.x*w,f.y*h);ctx.rotate(Math.atan2(f.vy,f.vx));
+    const l=f.len;
+    ctx.beginPath();ctx.ellipse(0,0,l,l*.35,0,0,TAU);ctx.fillStyle=f.col;ctx.fill();
+    const tw=Math.sin(f.wob)*l*(f.big?.46:.38);
+    ctx.beginPath();ctx.moveTo(-l*.7,0);ctx.lineTo(-l-l*.34,tw);ctx.lineTo(-l-l*.34,-tw);ctx.closePath();ctx.fillStyle=f.col;ctx.fill();
+    ctx.beginPath();ctx.arc(l*.44,-l*.07,l*.09,0,TAU);ctx.fillStyle='rgba(255,255,255,.85)';ctx.fill();
+    ctx.beginPath();ctx.arc(l*.46,-l*.07,l*.05,0,TAU);ctx.fillStyle='#111';ctx.fill();
+    ctx.restore();
+  }
+}
+function drawFoods(w,h){
+  for(let i=foods.length-1;i>=0;i--){
+    const f=foods[i];
+    if(f.eaten){foods.splice(i,1);continue;}
+    f.y+=f.vy;f.age++;if(f.y>.94)f.y=.94;if(f.age>1800){foods.splice(i,1);continue;}
+    const fx=f.x*w,fy=f.y*h;
+    ctx.beginPath();ctx.arc(fx,fy,4.5,0,TAU);ctx.fillStyle='rgba(255,218,65,.9)';ctx.fill();
+    ctx.beginPath();ctx.arc(fx,fy,2.2,0,TAU);ctx.fillStyle='rgba(255,255,155,1)';ctx.fill();
+    ctx.beginPath();ctx.arc(fx+1.5,fy-1.5,1,0,TAU);ctx.fillStyle='rgba(255,255,255,.6)';ctx.fill();
+  }
+}
+function drawLbubs(w,h){
+  for(let i=lbubs.length-1;i>=0;i--){
+    const b=lbubs[i];b.y-=b.vy;b.x+=b.vx;b.a-=.0045;
+    if(b.a<=0||b.y<0){lbubs.splice(i,1);continue;}
+    ctx.beginPath();ctx.arc(b.x*w,b.y*h,b.r,0,TAU);ctx.strokeStyle=`rgba(140,205,255,${b.a})`;ctx.lineWidth=.75;ctx.stroke();
+  }
+}
+
+// ════════════════════════════════════════════════════════
+//  NEURAL CIRCUIT DIAGRAM
+// ════════════════════════════════════════════════════════
+function drawCircuit(states){
+  const cw=cc.width,ch=cc.height;
+  cctx.clearRect(0,0,cw,ch);
+  cctx.strokeStyle='rgba(0,170,110,.04)';cctx.lineWidth=.5;
+  for(let x=0;x<cw;x+=26){cctx.beginPath();cctx.moveTo(x,0);cctx.lineTo(x,ch);cctx.stroke();}
+  for(let y=0;y<ch;y+=26){cctx.beginPath();cctx.moveTo(0,y);cctx.lineTo(cw,y);cctx.stroke();}
+  const npos={};
+  NEURONS.forEach(n=>{npos[n.id]={px:n.gx*cw*.86+cw*.07,py:n.gy*ch*.86+ch*.07};});
+  for(const syn of SYNS){
+    const fp=npos[syn.f],tp=npos[syn.t];if(!fp||!tp)continue;
+    const act=states[syn.f]||0;
+    const inh=syn.ty==='i';
+    cctx.save();
+    cctx.beginPath();cctx.moveTo(fp.px,fp.py);
+    const mx=(fp.px+tp.px)/2+(tp.py-fp.py)*.14,my=(fp.py+tp.py)/2-(tp.px-fp.px)*.14;
+    cctx.quadraticCurveTo(mx,my,tp.px,tp.py);
+    inh?(cctx.setLineDash([3,4]),cctx.strokeStyle=`rgba(255,75,75,${.13+act*.5})`)
+       :(cctx.setLineDash([]),   cctx.strokeStyle=`rgba(70,255,155,${.12+act*.5})`);
+    cctx.lineWidth=.75+act*1.6;cctx.stroke();
+    const da=Math.atan2(tp.py-my,tp.px-mx);
+    cctx.setLineDash([]);cctx.beginPath();cctx.moveTo(tp.px,tp.py);
+    cctx.lineTo(tp.px-7*Math.cos(da-.44),tp.py-7*Math.sin(da-.44));
+    cctx.lineTo(tp.px-7*Math.cos(da+.44),tp.py-7*Math.sin(da+.44));
+    cctx.closePath();
+    cctx.fillStyle=inh?`rgba(255,75,75,${.18+act*.48})`:`rgba(70,255,155,${.18+act*.48})`;
+    cctx.fill();cctx.restore();
+  }
+  for(const n of NEURONS){
+    const{px,py}=npos[n.id];
+    const act=states[n.id]||0;
+    const r=7+act*6;
+    if(act>.2){
+      const gl=cctx.createRadialGradient(px,py,0,px,py,r*3.8);
+      gl.addColorStop(0,n.c+'cc');gl.addColorStop(1,'rgba(0,0,0,0)');
+      cctx.fillStyle=gl;cctx.beginPath();cctx.arc(px,py,r*3.8,0,TAU);cctx.fill();
+    }
+    cctx.beginPath();cctx.arc(px,py,r,0,TAU);
+    cctx.fillStyle=act>.12?n.c:'rgba(28,28,32,.85)';cctx.fill();
+    cctx.strokeStyle=n.c;cctx.lineWidth=1.2;cctx.stroke();
+    cctx.fillStyle=`rgba(255,255,255,${.45+act*.5})`;
+    cctx.font=`${8+act*2}px JetBrains Mono`;cctx.textAlign='center';cctx.textBaseline='middle';
+    cctx.fillText(n.lb,px,py+r+8);
+  }
+  cctx.font='8px JetBrains Mono';cctx.textAlign='right';cctx.textBaseline='top';
+  cctx.fillStyle='rgba(0,190,130,.32)';cctx.fillText(`${freqMod.toFixed(1)}× freq`,cw-5,5);
+}
+
+// ════════════════════════════════════════════════════════
+//  OSCILLOSCOPE
+// ════════════════════════════════════════════════════════
+const SCOL={'AB':'#ff6b35','LP':'#4ecdc4','PY2':'#90be6d'};
+const SLBL={'AB':'AB','LP':'LP','PY2':'PY'};
+function drawScope(){
+  const sw=sc.width,sh2=sc.height;
+  sctx.fillStyle='rgba(0,2,8,.94)';sctx.fillRect(0,0,sw,sh2);
+  sctx.strokeStyle='rgba(0,170,110,.06)';sctx.lineWidth=.6;
+  const rh=sh2/3;
+  for(let i=1;i<3;i++){sctx.beginPath();sctx.moveTo(0,i*rh);sctx.lineTo(sw,i*rh);sctx.stroke();}
+  for(let x=0;x<sw;x+=sw/8){sctx.beginPath();sctx.moveTo(x,0);sctx.lineTo(x,sh2);sctx.stroke();}
+  TRACE.forEach((id,row)=>{
+    const mh=rh*.88,yb=(row+.5)*rh;
+    sctx.beginPath();
+    const buf=hist[id],idx=hidx[id],len=buf.length;
+    for(let i=0;i<sw;i++){
+      const bi=(idx-sw+i+len)%len;
+      const yn=yb-((buf[bi]+68)/98)*mh;
+      i===0?sctx.moveTo(i,yn):sctx.lineTo(i,yn);
+    }
+    sctx.strokeStyle=SCOL[id];sctx.lineWidth=1.2;sctx.stroke();
+    sctx.fillStyle=SCOL[id];sctx.font='8px JetBrains Mono';sctx.textAlign='left';sctx.textBaseline='top';
+    sctx.fillText(SLBL[id],4,row*rh+3);
+  });
+  sctx.strokeStyle='rgba(255,255,255,.05)';sctx.lineWidth=.5;sctx.setLineDash([2,4]);
+  for(let i=0;i<3;i++){const y=(i+.5)*rh-((0+68)/98)*(rh*.88);sctx.beginPath();sctx.moveTo(0,y);sctx.lineTo(sw,y);sctx.stroke();}
+  sctx.setLineDash([]);
+}
+
+// ── CONTROLS ────────────────────────────────────────
+function dropFood(){
+  foods.push({x:rand(.1,.9),y:.04,vy:.0005+rand(0,.0003),eaten:false,age:0});
+  feedDrive=Math.min(feedDrive+.45,1);
+  setBeh('FOOD DETECTED — GASTRIC MILL ACTIVATED');
+  flash('bf');
+}
+function spawnFish(){
+  const L=Math.random()>.5;
+  fishes.push({x:L?-.06:1.06,y:rand(.18,.65),vx:L?.0022:-.0022,vy:rand(-.0002,.0002),len:rand(16,34),wob:0,ws:rand(.07,.14),col:`hsl(${rand(170,260)},${rand(42,80)}%,${rand(44,70)}%)`,big:Math.random()>.4});
+  flash('bfi');
+}
+function doStartle(){
+  startleAmt=1;freqMod=3;
+  setBeh('STARTLE RESPONSE — ESCAPE BURST FIRING');
+  flash('bs');
+  setTimeout(()=>{startleAmt=0;freqMod=nightMode?.65:1;},2000);
+}
+function toggleNight(){
+  nightMode=!nightMode;
+  document.getElementById('bn').classList.toggle('on',nightMode);
+  nightMode?(freqMod=.65,ampMod=.7,setBeh('NOCTURNAL — REDUCED PYLORIC FREQUENCY'))
+           :(freqMod=1,ampMod=1,setBeh('PYLORIC RHYTHM — BASELINE'));
+}
+function flash(id){const b=document.getElementById(id);b.classList.add('on');setTimeout(()=>b.classList.remove('on'),450);}
+let bTO;
+function setBeh(s){document.getElementById('bst').textContent=s;clearTimeout(bTO);bTO=setTimeout(()=>document.getElementById('bst').textContent='',4000);}
+oc.addEventListener('click',e=>{
+  const r=oc.getBoundingClientRect();
+  foods.push({x:(e.clientX-r.left)/oc.width,y:(e.clientY-r.top)/oc.height,vy:.00045,eaten:false,age:0});
+  feedDrive=Math.min(feedDrive+.3,1);
+});
+
+// ── HUD ─────────────────────────────────────────────
+let hudT2=0;
+function updateHUD(){
+  if(simT-hudT2<180)return;hudT2=simT;
+  document.getElementById('hd').textContent=`${Math.round(LOB.y*120)}m`;
+  document.getElementById('ht').textContent=`${(17-LOB.y*7).toFixed(1)}°C`;
+  document.getElementById('hb').textContent={idle:'pyloric rhythm',walk:'exploring',seek:'foraging',flee:'escape response!'}[LOB.state]||LOB.state;
+  document.getElementById('hf').textContent=`${freqMod.toFixed(1)} Hz`;
+  document.getElementById('hs').textContent=totalSpk;
+  document.getElementById('shz').textContent=`${freqMod.toFixed(1)} Hz`;
+}
+
+// ════════════════════════════════════════════════════════
+//  MAIN LOOP
+// ════════════════════════════════════════════════════════
+let lastF=0;
+function loop(ts){
+  const dt=Math.min(ts-lastF,33);lastF=ts;simT+=dt;
+  const w=W(),h=H();
+  ctx.clearRect(0,0,w,h);
+  // neural tick
+  const states={};
+  for(const n of NEURONS){
+    const st=nState(n,simT);
+    sm[n.id]=lerp(sm[n.id],st.active?1:0,MA);
+    states[n.id]=sm[n.id];
+    if(TRACE.includes(n.id)){hRate++;if(hRate%3===0){hist[n.id][hidx[n.id]]=st.v;hidx[n.id]=(hidx[n.id]+1)%HLEN;}}
+  }
+  startleAmt=Math.max(startleAmt-.005,0);
+  feedDrive=Math.max(feedDrive-.0007,0);
+  sunlight=lerp(sunlight,nightMode?.06:1,.025);
+  const mot=getMot();
+  drawBG(w,h);drawBed(w,h,simT);drawRocks(w,h);drawWeeds(w,h,simT);
+  drawFish(w,h);drawFoods(w,h);drawLbubs(w,h);
+  aiStep(mot);
+  drawLobster(mot);
+  drawCircuit(states);drawScope();updateHUD();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
